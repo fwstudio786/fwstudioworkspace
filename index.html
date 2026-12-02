@@ -2806,7 +2806,8 @@ function upItem(u) {
   const pct = u.size ? Math.min(99, Math.floor((u.sent / u.size) * 100)) : 0;
   const msg = u.state === "err" ? esc(u.msg) : u.state === "done" ? "Uploaded ✓" : u.state === "wait" ? "Starting…" : `${u.zip ? "Zipping and uploading · " : ""}${pct}% · ${fmtSize(Math.min(u.sent, u.size))} of ${fmtSize(u.size)}${u.retry ? " · reconnecting…" : ""}`;
   return `<div class="upl ${u.state}" data-upid="${u.id}"><div class="upl-t"><b title="${esc(u.name)}">${esc(u.name)}</b><span class="muted">${msg}</span>` +
-    `<button class="btn sm ghost" ${u.state === "err" || u.state === "done" ? "data-updismiss" : "data-upcancel"} type="button">${u.state === "err" || u.state === "done" ? "OK" : "Cancel"}</button></div>` +
+    (u.state === "err" && u.q ? `<button class="btn sm primary" data-upresume type="button">Resume</button>` : "") +
+    `<button class="btn sm ghost" ${u.state === "err" || u.state === "done" ? "data-updismiss" : "data-upcancel"} type="button">${u.state === "err" || u.state === "done" ? (u.q ? "Discard" : "OK") : "Cancel"}</button></div>` +
     `<div class="upl-bar"><i style="width:${u.state === "done" ? 100 : pct}%"></i></div></div>`;
 }
 const upHtml = (task, scope) => [...UP.values()].filter((u) => u.task === task && u.scope === scope).map(upItem).join("");
@@ -2816,7 +2817,7 @@ function upPaint(u) {
   const el = document.querySelector(`[data-upid="${u.id}"]`); if (!el) return;
   const pct = u.size ? Math.min(99, Math.floor((u.sent / u.size) * 100)) : 0;
   el.querySelector(".upl-bar i").style.width = pct + "%";
-  el.querySelector(".muted").textContent = `${u.zip ? "Zipping and uploading · " : ""}${pct}% · ${fmtSize(Math.min(u.sent, u.size))} of ${fmtSize(u.size)}${u.retry ? " · reconnecting…" : ""}`;
+  el.querySelector(".muted").textContent = `${u.skipping ? "Resuming, catching up · " : u.zip ? "Zipping and uploading · " : ""}${pct}% · ${fmtSize(Math.min(u.sent, u.size))} of ${fmtSize(u.size)}${u.retry ? (navigator.onLine ? " · reconnecting…" : " · waiting for internet…") : u.size > 3e8 ? " · keep this tab open" : ""}`;
 }
 function upReq(u, method, path, o) {
   return auth.currentUser.getIdToken().then((tok) => new Promise((resolve, reject) => {
@@ -2830,6 +2831,29 @@ function upReq(u, method, path, o) {
   }));
 }
 const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+const UP_STALL_MAX = 15 * 60 * 1000;      // keep retrying for up to 15 minutes without progress before asking to Resume
+const waitOnline = (u) => new Promise((ok) => {
+  if (navigator.onLine) return ok();
+  const done = () => { removeEventListener("online", done); clearInterval(iv); ok(); };
+  addEventListener("online", done); const iv = setInterval(() => { if (navigator.onLine || u.cancelled) done(); }, 2000);
+});
+let _upWake = null;
+async function upKeepAwake() { try { if (!_upWake && navigator.wakeLock && document.visibilityState === "visible") { _upWake = await navigator.wakeLock.request("screen"); _upWake.addEventListener("release", () => { _upWake = null; }); } } catch (e) {} }
+function upMaybeSleep() { if (_upWake && ![...UP.values()].some((x) => x.state === "up")) { _upWake.release().catch(() => {}); _upWake = null; } }
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && [...UP.values()].some((x) => x.state === "up")) upKeepAwake(); });
+// Asks Google how much of a resumable upload it already has (used when resuming).
+async function upStatus(u, total) {
+  u.stall = u.stall || Date.now();
+  while (true) {
+    if (u.cancelled) throw new Error("cancelled");
+    let r; try { r = await upReq(u, "PUT", u.q, { headers: { "X-Content-Range": `bytes */${total}` } }); } catch (e) { if (u.cancelled) throw new Error("cancelled"); r = { status: 0, data: {} }; }
+    if (r.status === 200) { u.stall = 0; u.retry = false; return r.data || {}; }
+    if (r.status === 410 || r.status === 404) { u.q = null; throw new Error("The upload expired. Please start it again."); }
+    if (r.status === 403) { u.q = null; throw new Error("You don't have permission to upload."); }
+    if (Date.now() - u.stall > UP_STALL_MAX) throw new Error("Still no connection. Tap Resume when the internet is back.");
+    u.retry = true; upPaint(u); await waitOnline(u); await wait(3000);
+  }
+}
 // Moves files made by uploads to the Drive bin (kept 30 days there). Links pasted by hand have no file id and are only removed here.
 function driveTrash(fids) {
   fids = [...new Set((fids || []).filter(Boolean))]; if (!fids.length) return Promise.resolve();
@@ -2860,19 +2884,22 @@ async function sendPiece(u, q, body, off, total) {
     try { r = await upReq(u, "PUT", q, { headers: { "X-Content-Range": len ? `bytes ${off}-${off + len - 1}/${total}` : `bytes */${total}` }, body: len ? body : null, onProgress: (l) => { u.sent = off + l; upPaint(u); } }); }
     catch (e) { if (u.cancelled) throw new Error("cancelled"); r = { status: 0, data: {} }; }
     let d = r.data || {};
-    if (r.status === 410) throw new Error("The upload expired. Please start it again.");
-    if (r.status === 403) throw new Error("You don't have permission to upload.");
-    if (r.status === 400) throw new Error(d.error || "The upload was rejected.");
-    if (r.status !== 200) {         // a dropped connection or a Google hiccup: wait, ask where we stopped, carry on
-      if (++fails > 8) throw new Error("The connection kept dropping. Check your internet and try again.");
-      u.retry = true; upPaint(u); await wait(Math.min(15000, 1000 * 2 ** fails));
+    if (r.status === 410) { u.q = null; throw new Error("The upload expired. Please start it again."); }
+    if (r.status === 403) { u.q = null; throw new Error("You don't have permission to upload."); }
+    if (r.status === 400) { u.q = null; throw new Error(d.error || "The upload was rejected."); }
+    if (r.status !== 200) {         // a dropped connection or a Google hiccup: wait (for the internet if it's gone), ask where we stopped, carry on
+      if (!u.stall) u.stall = Date.now();
+      if (Date.now() - u.stall > UP_STALL_MAX) throw new Error(`The connection dropped for too long. Tap Resume to carry on from ${fmtSize(off)}.`);
+      fails++; u.retry = true; upPaint(u);
+      if (!navigator.onLine) await waitOnline(u); else await wait(Math.min(20000, 1000 * 2 ** Math.min(fails, 5)));
       if (u.cancelled) throw new Error("cancelled");
       try { const s = await upReq(u, "PUT", q, { headers: { "X-Content-Range": `bytes */${total}` } }); if (s.status === 200) d = s.data || {}; else continue; } catch (e) { continue; }
     }
-    if (d.status === "done") return { done: d };
+    if (d.status === "done") { u.stall = 0; return { done: d }; }
     if (d.status === "more") {
+      u.stall = 0;
       if (d.next >= off + len) { u.retry = false; u.sent = off + len; return { more: true }; }
-      if (d.next < off) throw new Error("Google lost part of the upload. Please start it again.");
+      if (d.next < off) { u.q = null; throw new Error("Google lost part of the upload. Please start it again."); }
       if (d.next > off) { body = body.slice(d.next - off); len -= d.next - off; off = d.next; }      // Google kept only part of it: send the rest
     }
   }
@@ -2931,20 +2958,28 @@ function runUploadR2(u, job) {
   })();
 }
 async function runUpload(u, job) {
-  const f = job.file;
-  const r = await upReq(u, "POST", "/upload/init", { headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name: u.name, size: f ? f.size : 0, type: f ? f.type || "application/octet-stream" : "application/zip", client: u.drive.client, task: u.drive.task, sub: u.sub }) });
-  if (r.status !== 200) throw new Error(r.data.error || "Couldn't start the upload.");
-  const q = "/upload/chunk?session=" + encodeURIComponent(r.data.session);
+  const f = job.file; let start = 0;
+  if (u.q) {                      // resuming: ask Google how much it already has and carry on from there
+    const d = await upStatus(u, f ? String(f.size) : "*");
+    if (d.status === "done") return d;
+    start = Math.max(0, Number(d.next) || 0); u.sent = start; upPaint(u);
+  } else {
+    const r = await upReq(u, "POST", "/upload/init", { headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: u.name, size: f ? f.size : 0, type: f ? f.type || "application/octet-stream" : "application/zip", client: u.drive.client, task: u.drive.task, sub: u.sub }) });
+    if (r.status !== 200) throw new Error(r.data.error || "Couldn't start the upload.");
+    u.q = "/upload/chunk?session=" + encodeURIComponent(r.data.session);
+  }
+  const q = u.q;
   if (f) {
-    for (let off = 0; ; off += UP_CHUNK) {
+    for (let off = start; ; off += UP_CHUNK) {
       const res = await sendPiece(u, q, f.slice(off, Math.min(off + UP_CHUNK, f.size)), off, String(f.size));
       if (res.done) return res.done;
     }
   }
   // a folder: zip it as it goes. Pieces are kept only until Google has them.
   const stream = clientZip.makeZip(job.zip.entries.map((e) => ({ name: e.path, lastModified: e.file.lastModified, input: e.file })));
-  const reader = stream.getReader(); let pieces = [], have = 0, off = 0, ended = false;
+  const reader = stream.getReader(); let pieces = [], have = 0, off = start, ended = false, skip = start;   // on resume the zip is rebuilt (same bytes) and the part Google has is skipped
+  u.skipping = skip > 0;
   const join = (n) => {           // takes the first n bytes (all of them if n is omitted)
     const out = new Uint8Array(n === undefined ? have : n); let at = 0;
     while (at < out.length) { const p = pieces[0], k = Math.min(p.length, out.length - at); out.set(p.subarray(0, k), at); at += k; if (k === p.length) pieces.shift(); else pieces[0] = p.subarray(k); }
@@ -2952,7 +2987,14 @@ async function runUpload(u, job) {
   };
   try {
     while (true) {
-      while (have <= UP_CHUNK && !ended) { const { value, done } = await reader.read(); if (done) ended = true; else { pieces.push(value); have += value.length; } if (u.cancelled) throw new Error("cancelled"); }
+      while (have <= UP_CHUNK && !ended) {
+        const { value, done } = await reader.read();
+        if (done) ended = true;
+        else if (skip) { if (value.length <= skip) skip -= value.length; else { pieces.push(value.subarray(skip)); have += value.length - skip; skip = 0; } if (!skip) { u.skipping = false; upPaint(u); } }
+        else { pieces.push(value); have += value.length; }
+        if (u.cancelled) throw new Error("cancelled");
+      }
+      if (skip) { u.q = null; throw new Error("The folder changed since the upload started. Please start it again."); }
       if (ended) { const last = join(); const res = await sendPiece(u, q, last, off, String(off + last.length)); if (res.done) return res.done; throw new Error("Google didn't finish the upload."); }
       await sendPiece(u, q, join(UP_CHUNK), off, "*"); off += UP_CHUNK;
     }
@@ -2988,8 +3030,8 @@ async function startUpload(taskId, scope, job) {
   const name = job.file ? job.file.name : job.zip.name, size = job.file ? job.file.size : job.zip.entries.reduce((a, e) => a + e.file.size, 0);
   if (!size) { toast("That file is empty."); return; }
   const drive = t.drive || { client: personName(t.client) || "No client", task: String(t.title || "").trim() || "Untitled task" };
-  const u = { id: uid(), task: taskId, scope, name, size, sent: 0, state: "wait", msg: "", zip: !!job.zip, drive, sub: scope === "project" ? "Project File" : "Exports" };
-  UP.set(u.id, u); upRefresh(u); u.state = "up"; upRefresh(u);
+  const u = { id: uid(), task: taskId, scope, name, size, sent: 0, state: "wait", msg: "", zip: !!job.zip, drive, sub: scope === "project" ? "Project File" : "Exports", job };
+  UP.set(u.id, u); upRefresh(u); u.state = "up"; upRefresh(u); upKeepAwake();
   try {
     const useR2 = R2_WORKER && scope !== "project" && job.file && job.file.size <= R2_MAX;
     let res;
@@ -2997,12 +3039,24 @@ async function startUpload(taskId, scope, job) {
       try { res = await runUploadR2(u, job); }
       catch (e) { if (e.message === "cancelled") throw e; toast("Couldn't reach R2, uploading to Drive instead."); u.sent = 0; upPaint(u); res = await runUpload(u, job); }
     } else res = await runUpload(u, job);
-    u.state = "done"; u.sent = u.size; attachUpload(u, res);
-    upRefresh(u); setTimeout(() => { UP.delete(u.id); upRefresh(u); }, 3500);
-  } catch (e) {
-    if (e.message === "cancelled") { UP.delete(u.id); upRefresh(u); return; }
-    u.state = "err"; u.msg = e.message || "Upload failed."; upRefresh(u);
-  }
+    upFinish(u, res);
+  } catch (e) { upFail(u, e); }
+}
+function upFinish(u, res) {
+  u.state = "done"; u.sent = u.size; u.q = null; attachUpload(u, res);
+  upRefresh(u); upMaybeSleep(); setTimeout(() => { UP.delete(u.id); upRefresh(u); }, 3500);
+}
+function upFail(u, e) {
+  if (e && e.message === "cancelled") { UP.delete(u.id); upRefresh(u); upMaybeSleep(); return; }
+  u.state = "err"; u.retry = false; u.skipping = false;
+  u.msg = (e && e.message) || "Upload failed.";
+  if (u.q && !/Resume/.test(u.msg)) u.msg += " Tap Resume to carry on.";
+  upRefresh(u); upMaybeSleep();
+}
+async function resumeUpload(u) {
+  if (!u || !u.q || u.state !== "err") return;
+  u.state = "up"; u.cancelled = false; u.retry = false; u.stall = 0; u.msg = ""; upRefresh(u); upKeepAwake();
+  try { upFinish(u, await runUpload(u, u.job)); } catch (e) { upFail(u, e); }
 }
 const isVideoFile = (f) => /^video\//.test(f.type) || /\.(mp4|mov|m4v|mkv|webm|avi|mxf)$/i.test(f.name);
 async function uploadVideos(id, vid, files) {
@@ -3092,6 +3146,8 @@ document.addEventListener("click", (e) => {
   if (pickBtn) { const box = pickBtn.closest(".vcard, .pfbox"), sc = pickBtn.hasAttribute("data-uppd") ? "projectdir" : pickBtn.hasAttribute("data-upp") ? "project" : "video"; const inp = box && box.querySelector(`.upfile[data-scope="${sc}"]`); if (inp) inp.click(); return; }
   const c = e.target.closest("[data-upcancel]");
   if (c) { const u = UP.get(c.closest("[data-upid]").dataset.upid); if (u) { u.cancelled = true; u.xhr && u.xhr.abort(); } return; }
+  const rs = e.target.closest("[data-upresume]");
+  if (rs) { resumeUpload(UP.get(rs.closest("[data-upid]").dataset.upid)); return; }
   const d = e.target.closest("[data-updismiss]");
   if (d) { const id = d.closest("[data-upid]").dataset.upid, u = UP.get(id); UP.delete(id); u && upRefresh(u); return; }
   const del = e.target.closest("[data-pfdel]");
