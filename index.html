@@ -1162,7 +1162,7 @@ ST.unassigned = { id: "unassigned", label: "Unassigned" };          // not a sto
 const boardCol = (t) => { const s = (t && t.status) || "todo"; return s === "todo" && !(t && t.assignee) ? "unassigned" : s; };
 const PRIORITY = { high: "High", normal: "Normal", low: "Low" };
 const ROLE_LABEL = { admin: "Admin", editor: "Editor", client: "Client", guest: "Guest" };
-const TASK_FIELDS = ["title", "assignee", "client", "due", "type", "priority", "brief", "briefHtml", "notes", "sheet", "assignedAt", "videoUrl", "versions", "videos", "files", "projectFiles", "drive", "rawUrl", "docUrl", "sheetUrl", "clientNote", "order", "ratingFix", "createdAt", "updatedAt"];
+const TASK_FIELDS = ["title", "assignee", "client", "subClient", "due", "type", "priority", "brief", "briefHtml", "notes", "sheet", "assignedAt", "videoUrl", "versions", "videos", "files", "projectFiles", "drive", "rawUrl", "docUrl", "sheetUrl", "clientNote", "order", "ratingFix", "createdAt", "updatedAt"];
 const MIRROR_FIELDS = ["title", "assignee", "client", "due", "type", "videoUrl", "versions", "videos", "clientNote"];   // what the client is allowed to see
 const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]));
 
@@ -1410,7 +1410,7 @@ function renderTasks(m) {
   list.sort((a, b) => { const x = val(a), y = val(b); if (key === "due") { if (!x) return 1; if (!y) return -1; } return (x > y ? 1 : x < y ? -1 : 0) * dir; });
   const th = (k, l) => `<th data-k="${k}" aria-sort="${key === k ? (dir > 0 ? "ascending" : "descending") : "none"}">${l}</th>`;
   m.innerHTML = filterBar(isEditor() ? "My tasks" : "Tasks") + (list.length ? `<div class="tablewrap"><table class="list"><thead><tr>${th("title", "Task")}${th("client", "Client")}${th("assignee", "Editor")}${th("due", "Due")}${th("status", "Status")}${th("rev", "Revisions")}</tr></thead><tbody>
-    ${list.map((t) => `<tr data-id="${esc(t.id)}" tabindex="0"><td><b>${esc(t.title || "Untitled task")}</b>${t.type ? ` <span class="tag">${esc(t.type)}</span>` : ""}</td><td>${esc(personName(t.client))}</td><td>${esc(personName(t.assignee)) || '<span class="muted">Unassigned</span>'}</td>
+    ${list.map((t) => `<tr data-id="${esc(t.id)}" tabindex="0"><td><b>${esc(t.title || "Untitled task")}</b>${t.type ? ` <span class="tag">${esc(t.type)}</span>` : ""}</td><td>${esc(clientLabel(t))}</td><td>${esc(personName(t.assignee)) || '<span class="muted">Unassigned</span>'}</td>
       <td class="num ${isLate(t) ? "due late" : ""}">${esc(fmtDate(t.due))}</td><td><span class="pill" data-st="${boardCol(t)}">${ST[boardCol(t)].label}</span></td><td class="num">${revCount(t)}</td></tr>`).join("")}
     </tbody></table></div>` : emptyState());
   bindFilters();
@@ -1706,6 +1706,8 @@ addEventListener("keydown", (e) => { if (e.key === "Escape" && !rv.id && drawer.
 
 let taskDraft = null, taskTimer = 0, taskBefore = null;
 // A new export: the old link stays with its version, the new link becomes the latest version and goes to the client.
+function subClientsOf(cid) { const set = new Set(); S.merged.forEach((x) => { if (x && x.client === cid && x.subClient) set.add(String(x.subClient)); }); return [...set].sort((a, b) => a.localeCompare(b)); }
+function clientLabel(t) { const c = personName(t.client) || ""; return c && t.subClient ? c + " · " + t.subClient : c; }
 function patchTask(patch, quick) {
   const id = ui.openId; const base = taskDraft || S.tasks.get(id); if (!base) return;
   if (!taskDraft) taskBefore = { ...base };
@@ -1778,6 +1780,7 @@ function drawTask() {
       <div class="f"><label for="fAs">Editor</label><select id="fAs" ${admin ? "" : "disabled"}>${opt(team(), t.assignee, "Unassigned")}</select></div>
       <div class="f"><label for="fCl">Client</label><select id="fCl" ${admin ? "" : "disabled"}>${opt(clients(), t.client, "No client")}${admin ? `<option value="__new">+ Add a new client…</option>` : ""}</select>
         ${admin ? `<div class="linkrow" id="fClNewRow" hidden style="margin-top:6px"><input id="fClNew" placeholder="Type the client or brand name" maxlength="60" aria-label="New client name"><button class="btn primary" id="fClAdd" type="button">Add</button></div>` : ""}</div>
+      ${t.client ? `<div class="f"><label for="fSub">Sub-client <span class="muted" style="font:500 12px var(--body)">· optional</span></label><input id="fSub" list="fSubList" value="${esc(t.subClient || "")}" placeholder="e.g. their customer or brand" maxlength="60" autocomplete="off" ${admin ? "" : "disabled"}><datalist id="fSubList">${subClientsOf(t.client).map((x) => `<option value="${esc(x)}"></option>`).join("")}</datalist></div>` : ""}
       <div class="f"><label for="fDue">Due date</label><input type="date" id="fDue" value="${esc(t.due)}"></div>
       <div class="f"><label for="fTy">Type</label><select id="fTy">${["Reel", "Short", "YouTube video", "Podcast", "Ad", "Thumbnail", "Other"].map((x) => `<option ${x === t.type ? "selected" : ""}>${x}</option>`).join("")}</select></div>
       <div class="f"><label for="fPr">Priority</label><select id="fPr">${Object.entries(PRIORITY).map(([k, l]) => `<option value="${k}" ${k === (t.priority || "normal") ? "selected" : ""}>${l}</option>`).join("")}</select></div>
@@ -1798,13 +1801,15 @@ function drawTask() {
         const existing = clients().find((c) => c.name.toLowerCase() === name.toLowerCase());
         let cid = existing ? existing.id : uid();
         if (!existing) { const c = { name: name.slice(0, 60), createdAt: now() }; S.clients.set(cid, c); Store.set("clients", cid, c); }
-        patchTask({ client: cid }, true); drawTask();
+        patchTask({ client: cid, subClient: "" }, true); drawTask();
       };
       $("#fCl").addEventListener("change", (e) => {
         if (e.target.value === "__new") { $("#fClNewRow").hidden = false; $("#fClNew").focus(); return; }
-        $("#fClNewRow").hidden = true; patchTask({ client: e.target.value }, true);
+        $("#fClNewRow").hidden = true; patchTask({ client: e.target.value, subClient: "" }, true); drawTask();
       });
       $("#fClAdd").addEventListener("click", addClient);
+      const fSub = $("#fSub");
+      if (fSub) fSub.addEventListener("change", (e) => { const v = e.target.value.trim().slice(0, 60); if (v !== (t.subClient || "")) patchTask({ subClient: v }, true); });
       $("#fClNew").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addClient(); } });
     }
     $("#fDue").addEventListener("change", (e) => patchTask({ due: e.target.value }, true));
@@ -2472,7 +2477,7 @@ function rvHead() {
   if (rv.cmp && !cmpOk) rvCompare(0);
   const st = t.status || "todo";
   $("#rvTitle").textContent = (t.title || "Untitled video") + (vids.length > 1 ? " · " + rvVid(t).name : "");
-  $("#rvMeta").innerHTML = `<span class="tag">${rv.view === rv.ver ? "v" + rv.ver : "viewing v" + rv.view + " of " + rv.ver}</span><span class="pill" data-st="${esc(isClient() ? clientStage(st).id : st)}">${esc(stLabel(st))}</span>${t.client && !isClient() ? `<span class="muted">${esc(personName(t.client))}</span>` : ""}`;
+  $("#rvMeta").innerHTML = `<span class="tag">${rv.view === rv.ver ? "v" + rv.ver : "viewing v" + rv.view + " of " + rv.ver}</span><span class="pill" data-st="${esc(isClient() ? clientStage(st).id : st)}">${esc(stLabel(st))}</span>${t.client && !isClient() ? `<span class="muted">${esc(clientLabel(t))}</span>` : ""}`;
   const note = $("#rvNote"); note.hidden = !t.clientNote; note.textContent = t.clientNote || "";
   const dl = $("#rvDl"); dl.hidden = !(isClient() && st === "approved"); dl.innerHTML = dl.hidden ? "" : dlButton(rv.id);
   const d = $("#rvDecide");
@@ -4063,6 +4068,7 @@ function logTaskDiff(id, a, b) {
   if ((a.assignee || "") !== (b.assignee || "") && b.assignee) notify([b.assignee], { kind: "assign", title: `New task: "${b.title || "Untitled"}"`, body: b.due ? "Due " + fmtDate(b.due) : "", taskId: id });
   if ((a.assignee || "") !== (b.assignee || "")) logAct("assign", b.assignee ? `Assigned to ${nm(b.assignee)}${a.assignee ? ` (was ${nm(a.assignee)})` : ""}` : `Unassigned (was ${nm(a.assignee)})`, t, { every: 0 });
   if ((a.client || "") !== (b.client || "")) logAct("edit", `Client changed to ${b.client ? nm(b.client) : "none"}`, t, { every: 5000 });
+  else if ((a.subClient || "") !== (b.subClient || "")) logAct("edit", `Sub-client changed to ${b.subClient || "none"}`, t, { every: 5000 });
   if ((a.due || "") !== (b.due || "")) logAct("edit", `Due date ${a.due || "none"} → ${b.due || "none"}`, t, { every: 5000 });
   if ((a.type || "") !== (b.type || "")) logAct("edit", `Type ${a.type || "none"} → ${b.type || "none"}`, t, { every: 5000 });
   if ((a.priority || "") !== (b.priority || "")) logAct("edit", `Priority ${a.priority || "normal"} → ${b.priority || "normal"}`, t, { every: 5000 });
