@@ -2800,7 +2800,17 @@ $("#rvVidSel").addEventListener("change", (e) => {
    The browser sends 16 MB pieces; if the connection drops it asks where it stopped and carries on.
    A dropped folder is zipped on the fly (no compression, nothing held in memory) and uploaded as it is made. */
 const UPLOAD_API = "https://fw-uploads.rageopppp.workers.dev";
-const UP = new Map(), UP_CHUNK = 16 * 1024 * 1024;
+const UP = new Map(), UP_CHUNK = 16 * 1024 * 1024, UP_CHUNK_MIN = 2 * 1024 * 1024;
+// Piece size adapts: halves after a failed piece (down to 2 MB, so a slow or shaky line loses little when it drops),
+// doubles back after 4 clean pieces in a row. Always a multiple of 256 KB, as Google requires.
+const upChunk = (u) => u.chunk || UP_CHUNK;
+function upTrack(u) {             // upload speed, smoothed, for the "x MB/s · y left" line
+  const now = Date.now();
+  if (!u.sp || u.sent < u.sp.b) { u.sp = { t: now, b: u.sent }; return; }
+  const dt = (now - u.sp.t) / 1000; if (dt < 3) return;
+  const r = (u.sent - u.sp.b) / dt; u.rate = u.rate ? u.rate * 0.6 + r * 0.4 : r; u.sp = { t: now, b: u.sent };
+}
+function upEta(sec) { if (!isFinite(sec) || sec <= 0) return ""; const m = Math.ceil(sec / 60); return m < 60 ? `~${m} min left` : `~${Math.floor(m / 60)} h ${m % 60} min left`; }
 const fmtSize = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : b >= 1e6 ? Math.round(b / 1e6) + " MB" : Math.max(1, Math.round(b / 1e3)) + " KB");
 function upItem(u) {
   const pct = u.size ? Math.min(99, Math.floor((u.sent / u.size) * 100)) : 0;
@@ -2817,7 +2827,7 @@ function upPaint(u) {
   const el = document.querySelector(`[data-upid="${u.id}"]`); if (!el) return;
   const pct = u.size ? Math.min(99, Math.floor((u.sent / u.size) * 100)) : 0;
   el.querySelector(".upl-bar i").style.width = pct + "%";
-  el.querySelector(".muted").textContent = `${u.skipping ? "Resuming, catching up · " : u.zip ? "Zipping and uploading · " : ""}${pct}% · ${fmtSize(Math.min(u.sent, u.size))} of ${fmtSize(u.size)}${u.retry ? (navigator.onLine ? " · reconnecting…" : " · waiting for internet…") : u.size > 3e8 ? " · keep this tab open" : ""}`;
+  el.querySelector(".muted").textContent = `${u.skipping ? "Resuming, catching up · " : u.zip ? "Zipping and uploading · " : ""}${pct}% · ${fmtSize(Math.min(u.sent, u.size))} of ${fmtSize(u.size)}${u.retry ? (navigator.onLine ? ` · reconnecting${u.lastCode ? " (error " + u.lastCode + ")" : ""}…` : " · waiting for internet…") : (u.rate > 0 && !u.skipping ? ` · ${fmtSize(u.rate)}/s · ${upEta((u.size - u.sent) / u.rate)}` : "") + (u.size > 3e8 ? " · keep this tab open" : "")}`;
 }
 function upReq(u, method, path, o) {
   return auth.currentUser.getIdToken().then((tok) => new Promise((resolve, reject) => {
@@ -2877,11 +2887,11 @@ function trashFiles(fids) {
 }
 // Sends one piece (a Blob or bytes) that starts at byte `off`. total is the file size, or "*" while a zip is still being made.
 async function sendPiece(u, q, body, off, total) {
-  let len = body.size ?? body.length, fails = 0;
+  let len = body.size ?? body.length, fails = 0; u.okRun = u.okRun || 0;
   while (true) {
     if (u.cancelled) throw new Error("cancelled");
     let r;
-    try { r = await upReq(u, "PUT", q, { headers: { "X-Content-Range": len ? `bytes ${off}-${off + len - 1}/${total}` : `bytes */${total}` }, body: len ? body : null, onProgress: (l) => { u.sent = off + l; upPaint(u); } }); }
+    try { r = await upReq(u, "PUT", q, { headers: { "X-Content-Range": len ? `bytes ${off}-${off + len - 1}/${total}` : `bytes */${total}` }, body: len ? body : null, onProgress: (l) => { u.sent = off + l; if (l > 0 && u.retry) { u.retry = false; u.lastCode = 0; } upTrack(u); upPaint(u); } }); }
     catch (e) { if (u.cancelled) throw new Error("cancelled"); r = { status: 0, data: {} }; }
     let d = r.data || {};
     if (r.status === 410) { u.q = null; throw new Error("The upload expired. Please start it again."); }
@@ -2890,7 +2900,8 @@ async function sendPiece(u, q, body, off, total) {
     if (r.status !== 200) {         // a dropped connection or a Google hiccup: wait (for the internet if it's gone), ask where we stopped, carry on
       if (!u.stall) u.stall = Date.now();
       if (Date.now() - u.stall > UP_STALL_MAX) throw new Error(`The connection dropped for too long. Tap Resume to carry on from ${fmtSize(off)}.`);
-      fails++; u.retry = true; upPaint(u);
+      fails++; u.retry = true; u.lastCode = r.status || 0; u.okRun = 0;
+      u.chunk = Math.max(UP_CHUNK_MIN, upChunk(u) / 2); upPaint(u);
       if (!navigator.onLine) await waitOnline(u); else await wait(Math.min(20000, 1000 * 2 ** Math.min(fails, 5)));
       if (u.cancelled) throw new Error("cancelled");
       try { const s = await upReq(u, "PUT", q, { headers: { "X-Content-Range": `bytes */${total}` } }); if (s.status === 200) d = s.data || {}; else continue; } catch (e) { continue; }
@@ -2898,7 +2909,11 @@ async function sendPiece(u, q, body, off, total) {
     if (d.status === "done") { u.stall = 0; return { done: d }; }
     if (d.status === "more") {
       u.stall = 0;
-      if (d.next >= off + len) { u.retry = false; u.sent = off + len; return { more: true }; }
+      if (d.next >= off + len) {
+        u.retry = false; u.lastCode = 0; u.sent = off + len;
+        if (!fails && ++u.okRun >= 4 && upChunk(u) < UP_CHUNK) { u.chunk = upChunk(u) * 2; u.okRun = 0; }
+        return { more: true };
+      }
       if (d.next < off) { u.q = null; throw new Error("Google lost part of the upload. Please start it again."); }
       if (d.next > off) { body = body.slice(d.next - off); len -= d.next - off; off = d.next; }      // Google kept only part of it: send the rest
     }
@@ -2971,9 +2986,12 @@ async function runUpload(u, job) {
   }
   const q = u.q;
   if (f) {
-    for (let off = start; ; off += UP_CHUNK) {
-      const res = await sendPiece(u, q, f.slice(off, Math.min(off + UP_CHUNK, f.size)), off, String(f.size));
+    let off = start;
+    while (true) {
+      const n = upChunk(u);
+      const res = await sendPiece(u, q, f.slice(off, Math.min(off + n, f.size)), off, String(f.size));
       if (res.done) return res.done;
+      off += n;
     }
   }
   // a folder: zip it as it goes. Pieces are kept only until Google has them.
@@ -2987,7 +3005,7 @@ async function runUpload(u, job) {
   };
   try {
     while (true) {
-      while (have <= UP_CHUNK && !ended) {
+      while (have <= upChunk(u) && !ended) {
         const { value, done } = await reader.read();
         if (done) ended = true;
         else if (skip) { if (value.length <= skip) skip -= value.length; else { pieces.push(value.subarray(skip)); have += value.length - skip; skip = 0; } if (!skip) { u.skipping = false; upPaint(u); } }
@@ -2996,7 +3014,7 @@ async function runUpload(u, job) {
       }
       if (skip) { u.q = null; throw new Error("The folder changed since the upload started. Please start it again."); }
       if (ended) { const last = join(); const res = await sendPiece(u, q, last, off, String(off + last.length)); if (res.done) return res.done; throw new Error("Google didn't finish the upload."); }
-      await sendPiece(u, q, join(UP_CHUNK), off, "*"); off += UP_CHUNK;
+      const n = upChunk(u); await sendPiece(u, q, join(n), off, "*"); off += n;
     }
   } finally { try { reader.cancel(); } catch (e) {} }
 }
