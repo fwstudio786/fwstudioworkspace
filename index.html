@@ -3168,6 +3168,18 @@ document.addEventListener("click", (e) => {
   if (rs) { resumeUpload(UP.get(rs.closest("[data-upid]").dataset.upid)); return; }
   const d = e.target.closest("[data-updismiss]");
   if (d) { const id = d.closest("[data-upid]").dataset.upid, u = UP.get(id); UP.delete(id); u && upRefresh(u); return; }
+  const pl = e.target.closest("[data-pflink]");
+  if (pl) {
+    if (isClient()) return;
+    const inp = $("#pfLink"), url = safeUrl(inp && inp.value);
+    if (!url) { toast("Paste a full link starting with https://"); inp && inp.focus(); return; }
+    const id = ui.openId, t = S.merged.get(id) || S.tasks.get(id); if (!t) return;
+    let name = "Project link"; try { const h = new URL(url).hostname.replace(/^www\./, ""); name = /drive\.google|docs\.google/.test(h) ? "Google Drive link" : /dropbox/.test(h) ? "Dropbox link" : /wetransfer|we\.tl/.test(h) ? "WeTransfer link" : h; } catch (er) {}
+    const projectFiles = [...(Array.isArray(t.projectFiles) ? t.projectFiles : []), { id: uid(), name, url, link: true, at: now() }];
+    commitTaskPatch(id, { projectFiles });
+    logAct("export", `Added a project file link: ${name}`, { id, title: t.title }, { every: 0 });
+    toast("Link added to project files"); setTimeout(drawTask, 30); return;
+  }
   const del = e.target.closest("[data-pfdel]");
   if (del) {
     if (isClient()) return;
@@ -3175,8 +3187,8 @@ document.addEventListener("click", (e) => {
     const id = ui.openId, t = S.merged.get(id) || S.tasks.get(id) || {}, pid = del.closest("[data-pf]").dataset.pf, p = (t.projectFiles || []).find((x) => x.id === pid); if (!p) return;
     commitTaskPatch(id, { projectFiles: t.projectFiles.filter((x) => x.id !== pid) });
     logAct("export", `Removed a project file: ${p.name}`, { id, title: t.title }, { every: 0 });
-    driveTrash([p.fid]);
-    toast("Project file removed and moved to the Drive bin"); setTimeout(drawTask, 30);
+    if (p.fid) driveTrash([p.fid]);
+    toast(p.fid ? "Project file removed and moved to the Drive bin" : "Link removed"); setTimeout(drawTask, 30);
   }
 });
 document.addEventListener("change", async (e) => {
@@ -3443,7 +3455,9 @@ function projectBox(t, id) {
     <div class="dz">Drag a project file or a whole folder here <span class="muted">· a folder is zipped for you</span></div>
     <div class="upwrap"><button class="btn" data-upp type="button">⬆ Upload file</button><button class="btn" data-uppd type="button">⬆ Upload folder (zipped)</button>
       <input class="upfile" data-scope="project" type="file" hidden multiple><input class="upfile" data-scope="projectdir" type="file" hidden webkitdirectory></div>
-    <div class="uplist" data-uplist="project">${upHtml(id, "project")}</div></div>`;
+    <div class="uplist" data-uplist="project">${upHtml(id, "project")}</div>
+    ${isClient() ? "" : `<div class="f" style="margin-top:10px"><label for="pfLink">Or paste a link <span class="muted" style="font:500 12px var(--body)">· for big files, upload with Google Drive and paste the folder or file link here</span></label>
+      <div class="linkrow"><input id="pfLink" placeholder="https://drive.google.com/…" inputmode="url" autocomplete="off"><button class="btn primary" data-pflink type="button">Add link</button></div></div>`}</div>`;
 }
 function exportsTab(t, id) {
   const vids = videosOf(t), dl = S.dl.get(id) || {}, editable = !isClient();
