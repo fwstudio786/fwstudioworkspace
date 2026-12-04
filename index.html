@@ -2870,8 +2870,8 @@ function upPaint(u) {
   const el = document.querySelector(`[data-upid="${u.id}"]`); if (!el) return;
   const pct = u.size ? Math.min(99, Math.floor((u.sent / u.size) * 100)) : 0;
   el.querySelector(".upl-bar i").style.width = pct + "%";
-  el.classList.toggle("retry", !!u.retry); el.classList.toggle("moving", u.sent > 0 && !u.skipping);
-  el.querySelector(".muted").textContent = `${u.skipping ? "Resuming, catching up · " : u.zip ? "Zipping and uploading · " : ""}${pct}% · ${fmtSize(Math.min(u.sent, u.size))} of ${fmtSize(u.size)}${u.retry ? (navigator.onLine ? ` · reconnecting${u.lastCode ? " (error " + u.lastCode + ")" : ""}…` : " · waiting for internet…") : (u.rate > 0 && !u.skipping ? ` · ${fmtSize(u.rate)}/s · ${upEta((u.size - u.sent) / u.rate)}` : "") + (u.size > 3e8 ? " · keep this tab open" : "")}`;
+  el.classList.toggle("retry", !!u.retry); el.querySelector(".muted").title = u.retry && u.lastWhy ? u.lastWhy : ""; el.classList.toggle("moving", u.sent > 0 && !u.skipping);
+  el.querySelector(".muted").textContent = `${u.skipping ? "Resuming, catching up · " : u.zip ? "Zipping and uploading · " : ""}${pct}% · ${fmtSize(Math.min(u.sent, u.size))} of ${fmtSize(u.size)}${u.retry ? (navigator.onLine ? ` · reconnecting${u.lastCode ? " (error " + u.lastCode + ((/Google said (\d+)/.exec(u.lastWhy || "") || [])[1] ? " · Google " + /Google said (\d+)/.exec(u.lastWhy)[1] : "") + ")" : ""}…` : " · waiting for internet…") : (u.rate > 0 && !u.skipping ? ` · ${fmtSize(u.rate)}/s · ${upEta((u.size - u.sent) / u.rate)}` : "") + (u.size > 3e8 ? " · keep this tab open" : "")}`;
 }
 function upReq(u, method, path, o) {
   return auth.currentUser.getIdToken().then((tok) => new Promise((resolve, reject) => {
@@ -2944,7 +2944,7 @@ async function sendPiece(u, q, body, off, total) {
     if (r.status !== 200) {         // a dropped connection or a Google hiccup: wait (for the internet if it's gone), ask where we stopped, carry on
       if (!u.stall) u.stall = Date.now();
       if (Date.now() - u.stall > UP_STALL_MAX) throw new Error(`The connection dropped for too long. Tap Resume to carry on from ${fmtSize(off)}.`);
-      fails++; u.retry = true; u.lastCode = r.status || 0; u.okRun = 0;
+      fails++; u.retry = true; u.lastCode = r.status || 0; u.lastWhy = (d && d.error) || ""; u.okRun = 0;
       u.chunk = Math.max(UP_CHUNK_MIN, upChunk(u) / 2); upPaint(u);
       if (!navigator.onLine) await waitOnline(u); else await wait(Math.min(20000, 1000 * 2 ** Math.min(fails, 5)));
       if (u.cancelled) throw new Error("cancelled");
