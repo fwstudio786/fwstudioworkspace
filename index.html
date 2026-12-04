@@ -524,6 +524,8 @@ table.list.wl tr.is-paid td { background: color-mix(in srgb, var(--st-approved) 
 .bell-n { position: absolute; top: -5px; right: -5px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: #fff; font: 700 10.5px/18px var(--body); text-align: center; }
 .bell-panel { position: absolute; right: 0; top: calc(100% + 8px); width: min(380px, calc(100vw - 24px)); max-height: min(70vh, 560px); display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line-2); border-radius: 12px; box-shadow: 0 18px 50px rgba(0, 0, 0, .45); z-index: 60; overflow: hidden; }
 .bell-h { display: flex; align-items: center; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--line); } .bell-h b { margin-right: auto; font-size: 14px; }
+.bell-push { display: flex; align-items: center; gap: 10px; justify-content: space-between; margin: 0 0 8px; padding: 9px 11px; border-radius: 10px; font-size: 13px; background: color-mix(in srgb, var(--accent) 12%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); }
+.bell-push[hidden] { display: none; }
 .bell-list { overflow-y: auto; }
 .nt-row { position: relative; border-bottom: 1px solid var(--line); transition: opacity .18s, transform .18s; }
 .nt-row.new { background: color-mix(in srgb, var(--panel) 88%, var(--accent) 12%); } .nt-row.gone { opacity: 0; transform: translateX(24px); }
@@ -722,7 +724,7 @@ button.tc:hover { background: var(--accent); color: var(--accent-ink); }
     <button class="btn ghost" id="peopleBtn" hidden>People</button>
     <button class="btn primary" id="newBtn" hidden>+ New task</button>
     <div class="bellwrap"><button class="btn ghost bell" id="bellBtn" type="button" aria-label="Notifications" aria-haspopup="true" aria-expanded="false" hidden><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span class="bell-n" id="bellN" hidden>0</span></button>
-      <div class="bell-panel" id="bellPanel" role="dialog" aria-label="Notifications" hidden><div class="bell-h"><b>Notifications</b><button class="btn sm ghost" id="bellAll" type="button">Mark all read</button><button class="btn sm ghost" id="bellClear" type="button">Clear read</button></div><div class="bell-list" id="bellList"></div></div></div>
+      <div class="bell-panel" id="bellPanel" role="dialog" aria-label="Notifications" hidden><div class="bell-h"><b>Notifications</b><button class="btn sm ghost" id="bellAll" type="button">Mark all read</button><button class="btn sm ghost" id="bellClear" type="button">Clear read</button></div><div class="bell-push" id="bellPush" hidden><span>🔔 Alerts are off on this device.</span><button class="btn sm primary" id="bellPushOn" type="button">Turn on</button></div><div class="bell-list" id="bellList"></div></div></div>
     <button class="btn ghost help" id="helpBtn" type="button" title="How it works" aria-label="How it works">?</button>
     <div class="acct"><div class="who"><span id="meName"></span><small id="meMail"></small></div><span class="role-chip" id="meRole"></span><button class="btn sm" id="outBtn">Sign out</button></div>
   </div>
@@ -1243,8 +1245,13 @@ function maybeAskPush() {
     if (!("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) return;
     if (Notification.permission === "granted") { registerPushToken(); return; }       // already allowed: refresh token
     if (Notification.permission === "denied") return;
-    let asked = ""; try { asked = localStorage.getItem("fw-push-ask") || ""; } catch (e) {}
+    let asked = "", shown = 0; try { asked = localStorage.getItem("fw-push-ask") || ""; shown = Number(localStorage.getItem("fw-push-shown") || 0); } catch (e) {}
     if (asked === "no") return;
+    // Don't nag on every load. Phones / the installed app: at most once a week. Computers: once only
+    // (it can still be turned on any time from the bell panel).
+    const phone = matchMedia("(pointer: coarse)").matches || matchMedia("(display-mode: standalone)").matches;
+    if (shown && (!phone || Date.now() - shown < 7 * 864e5)) return;
+    try { localStorage.setItem("fw-push-shown", String(Date.now())); } catch (e) {}
     showPushBar();
   } catch (e) {}
 }
@@ -3016,15 +3023,23 @@ function runUploadR2(u, job) {
     }
   })();
 }
+// The exact size of the zip a folder will become (client-zip stores files without compressing,
+// so it can be worked out from the names and sizes before zipping). 0 if it can't be predicted.
+function zipLength(job) {
+  try { const n = Number(clientZip.predictLength(job.zip.entries.map((e) => ({ name: e.path, size: e.file.size })))); return n > 0 && isFinite(n) ? n : 0; } catch (e) { return 0; }
+}
 async function runUpload(u, job) {
   const f = job.file; let start = 0;
+  // A folder's zip size is known up front, so Google is told the total from the start (no slow finish at 99%).
+  const zlen = f ? 0 : zipLength(job), ztotal = zlen ? String(zlen) : "*";
+  if (zlen) u.size = zlen;
   if (u.q) {                      // resuming: ask Google how much it already has and carry on from there
-    const d = await upStatus(u, f ? String(f.size) : "*");
+    const d = await upStatus(u, f ? String(f.size) : ztotal);
     if (d.status === "done") return d;
     start = Math.max(0, Number(d.next) || 0); u.sent = start; upPaint(u);
   } else {
     const r = await upReq(u, "POST", "/upload/init", { headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: u.name, size: f ? f.size : 0, type: f ? f.type || "application/octet-stream" : "application/zip", client: u.drive.client, task: u.drive.task, sub: u.sub }) });
+      body: JSON.stringify({ name: u.name, size: f ? f.size : zlen, type: f ? f.type || "application/octet-stream" : "application/zip", client: u.drive.client, task: u.drive.task, sub: u.sub }) });
     if (r.status !== 200) throw new Error(r.data.error || "Couldn't start the upload.");
     u.q = "/upload/chunk?session=" + encodeURIComponent(r.data.session);
   }
@@ -3057,8 +3072,12 @@ async function runUpload(u, job) {
         if (u.cancelled) throw new Error("cancelled");
       }
       if (skip) { u.q = null; throw new Error("The folder changed since the upload started. Please start it again."); }
-      if (ended) { const last = join(); const res = await sendPiece(u, q, last, off, String(off + last.length)); if (res.done) return res.done; throw new Error("Google didn't finish the upload."); }
-      const n = upChunk(u); await sendPiece(u, q, join(n), off, "*"); off += n;
+      if (ended) {
+        const last = join();
+        if (zlen && off + last.length !== zlen) { u.q = null; throw new Error("The folder changed while it was uploading. Please start it again."); }
+        const res = await sendPiece(u, q, last, off, String(off + last.length)); if (res.done) return res.done; throw new Error("Google didn't finish the upload.");
+      }
+      const n = upChunk(u); await sendPiece(u, q, join(n), off, ztotal); off += n;
     }
   } finally { try { reader.cancel(); } catch (e) {} }
 }
@@ -4296,12 +4315,21 @@ function drawBell() {
   $("#bellN").textContent = unread > 99 ? "99+" : String(unread); $("#bellN").hidden = !unread; b.classList.toggle("ring", !!unread);
   b.setAttribute("aria-label", unread ? `Notifications, ${unread} new` : "Notifications");
   if ($("#bellPanel").hidden) return;
+  const bp = $("#bellPush");
+  if (bp) bp.hidden = !(PUSH_VAPID && "Notification" in window && "serviceWorker" in navigator && "PushManager" in window && Notification.permission === "default");
   const items = (rem ? [rem] : []).concat(list.slice(0, 60));
   $("#bellList").innerHTML = items.length ? items.map((n) => `<div class="nt-row${isRead(n) ? "" : " new"}"><button class="nt" data-nid="${esc(n.id)}" type="button">
       <span class="nt-ic ${esc(n.kind)}" aria-hidden="true">${{ probation: "★", assign: "＋", decision: "✓", comment: "💬", status: "→", intrev: "↻" }[n.kind] || "•"}</span>
       <span class="nt-b"><b>${esc(n.title)}</b>${n.body ? `<span>${esc(n.body)}</span>` : ""}<small>${n.local ? "Reminder" : esc((n.byName ? n.byName + " · " : "") + fmtTime(n.at))}</small></span></button><button class="nt-del" data-ndel="${esc(n.id)}" type="button" title="Delete this notification" aria-label="Delete notification: ${esc(n.title)}">✕</button></div>`).join("")
     : `<div class="nt-empty">No notifications yet. You'll see new tasks, client decisions, comments and monthly ratings here.</div>`;
 }
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("#bellPushOn"); if (!b) return;
+  b.disabled = true; b.textContent = "…";
+  const ok = await registerPushToken();
+  if (!ok && "Notification" in window && Notification.permission === "denied") toast("Alerts are blocked for this site. Allow notifications in the browser's site settings, then try again.");
+  b.disabled = false; b.textContent = "Turn on"; drawBell();
+});
 function markRead(ids) {
   ids.forEach((id) => {
     if (id === "rt-reminder") { lsSet(remKey() + "-seen", "1"); return; }
