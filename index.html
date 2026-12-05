@@ -3039,7 +3039,7 @@ async function runUpload(u, job) {
     start = Math.max(0, Number(d.next) || 0); u.sent = start; upPaint(u);
   } else {
     const r = await upReq(u, "POST", "/upload/init", { headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: u.name, size: f ? f.size : zlen, type: f ? f.type || "application/octet-stream" : "application/zip", client: u.drive.client, task: u.drive.task, sub: u.sub }) });
+      body: JSON.stringify({ name: u.name, size: f ? f.size : zlen, type: f ? f.type || "application/octet-stream" : "application/zip", client: u.drive.client, subClient: u.drive.subClient || "", task: u.drive.task, sub: u.sub }) });
     if (r.status !== 200) throw new Error(r.data.error || "Couldn't start the upload.");
     u.q = "/upload/chunk?session=" + encodeURIComponent(r.data.session);
   }
@@ -3091,7 +3091,7 @@ function commitTaskPatch(id, patch) {
 }
 function attachUpload(u, res) {
   const t = S.merged.get(u.task) || S.tasks.get(u.task); if (!t) return;
-  const info = { id: u.task, title: t.title }, keep = t.drive ? {} : { drive: u.drive };       // the folder names are fixed on the first upload, so renaming the task later doesn't split its files
+  const info = { id: u.task, title: t.title }, keep = t.drive && JSON.stringify(t.drive) === JSON.stringify(u.drive) ? {} : { drive: u.drive };       // the folder names are fixed on the first upload, so renaming the task later doesn't split its files
   if (u.scope === "project") {
     const projectFiles = [...(Array.isArray(t.projectFiles) ? t.projectFiles : []), { id: uid(), name: u.name, url: res.url, fid: res.id, size: res.size || u.size, at: now() }];
     logAct("export", `Uploaded a project file: ${u.name}`, info, { every: 0 });
@@ -3110,7 +3110,11 @@ async function startUpload(taskId, scope, job) {
   const t = S.merged.get(taskId) || S.tasks.get(taskId) || {};
   const name = job.file ? job.file.name : job.zip.name, size = job.file ? job.file.size : job.zip.entries.reduce((a, e) => a + e.file.size, 0);
   if (!size) { toast("That file is empty."); return; }
-  const drive = t.drive || { client: personName(t.client) || "No client", task: String(t.title || "").trim() || "Untitled task" };
+  // Drive folders: Client / [Sub-client /] Task / Project File or Exports. Fixed on the first upload so a renamed task
+  // keeps one folder; a task that got a sub-client after its first upload starts using the sub-client folder.
+  const subC = String(t.subClient || "").trim();
+  let drive = t.drive || { client: personName(t.client) || "No client", subClient: subC, task: String(t.title || "").trim() || "Untitled task" };
+  if (t.drive && t.drive.subClient === undefined && subC) drive = { ...t.drive, subClient: subC };
   const u = { id: uid(), task: taskId, scope, name, size, sent: 0, state: "wait", msg: "", zip: !!job.zip, drive, sub: scope === "project" ? "Project File" : "Exports", job };
   UP.set(u.id, u); upRefresh(u); u.state = "up"; upRefresh(u); upKeepAwake();
   try {
