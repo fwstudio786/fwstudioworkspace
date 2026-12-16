@@ -316,7 +316,13 @@ table.list tr:last-child td { border-bottom: 0; }
 .ai-card-h { display: flex; align-items: center; justify-content: space-between; }
 .ai-card input, .ai-card select, .ai-card textarea { width: 100%; font: inherit; }
 .ai-card textarea { resize: vertical; }
-.ai-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.ai-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; align-items: start; }
+.ai-card [data-aiaddlink] { justify-self: start; width: auto; }
+.ai-newcl { margin-top: 6px; }
+.ai-links { display: grid; gap: 6px; margin-bottom: 6px; }
+.ai-links:empty { display: none; }
+.ai-link { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 5fr) auto; gap: 6px; align-items: center; }
+@media (max-width: 640px) { .ai-link { grid-template-columns: minmax(0, 1fr) auto; } .ai-link input[data-lk="url"] { grid-column: 1 / -1; grid-row: 2; } }
 @media (max-width: 640px) { .ai-grid { grid-template-columns: 1fr 1fr; } }
 .plist { display: grid; gap: 6px; }
 .prow { display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: var(--panel-2); border-radius: 8px; }
@@ -2203,14 +2209,15 @@ Rules:
 - One task per separate video when the brief clearly asks for several (e.g. "5 reels" → 5 tasks titled "<topic> – Reel 1/5" … unless told to make one task). Otherwise one task.
 - client: an existing client's exact name if it matches, else the new client's name as written, else "".
 - subClient: the brand, person or end-customer the client wants the video for, if mentioned; reuse an existing sub-client name when it matches; else "".
-- assignee: a team member's exact name only if the admin said who does it; else "".
+- assignee: a team member's exact name only if the admin clearly said who should edit it (e.g. "give to Furqan"); else "". Never assign someone just because their name or the studio's name appears in the brief.
 - due: YYYY-MM-DD, worked out from today (e.g. "Friday" = the coming Friday). "" if no date is given. Never invent one.
 - type: one of the task types. priority: "high" only if urgent/rush/ASAP is said, "low" if said, else "normal".
 - title: short and specific, e.g. "Hair clinic before/after – Reel 2/5".
-- brief: everything the editor needs, in plain text with "- " bullets: style, length, aspect ratio, hook, captions, music, references, footage links, do's and don'ts. Keep every link and specific detail exactly. Don't invent anything.
+- brief: everything the editor needs, in plain text with "- " bullets: style, length, aspect ratio, hook, captions, music, do's and don'ts. Keep every specific detail exactly. Don't invent anything. Put NO web addresses in the brief.
+- links: EVERY web address from the brief goes here, once each, as {"label","url"} with the exact url. label: "Raw footage for the editor" for raw clips/footage/assets folders, "Reference" for example or inspiration videos/posts, "Music" for songs/audio, "Logo / brand assets", "Script", "Google Doc" or "Google Sheet" when it fits; otherwise a short name (max 40 characters) saying what it is, e.g. "Editor SOP".
 - notes: anything else useful for the team (deadline context, client mood, budget), or "".
 - questions: short list of things that are unclear or missing (e.g. no deadline given), or [].
-Reply with JSON only: {"tasks":[{"title":"","client":"","subClient":"","assignee":"","due":"","type":"","priority":"","brief":"","notes":""}],"questions":[]}
+Reply with JSON only: {"tasks":[{"title":"","client":"","subClient":"","assignee":"","due":"","type":"","priority":"","brief":"","links":[{"label":"","url":""}],"notes":""}],"questions":[]}
 
 What the admin pasted:
 """
@@ -2224,15 +2231,40 @@ function aiParse(raw) {
   const tasks = (Array.isArray(j.tasks) ? j.tasks : []).slice(0, 30).map((t) => {
     const cl = aiMatch(clients(), t.client), ed = aiMatch(team(), t.assignee);
     const due = /^\d{4}-\d{2}-\d{2}$/.test(String(t.due || "")) ? t.due : "";
+    const links = aiLinks(t.links, String(t.brief || ""));
     return {
-      id: uid(), title: String(t.title || "").trim().slice(0, 140),
+      id: uid(), title: String(t.title || "").trim().slice(0, 140), links,
       client: cl ? cl.id : "", newClient: cl ? "" : String(t.client || "").trim().slice(0, 60),
       subClient: String(t.subClient || "").trim().slice(0, 60), assignee: ed ? ed.id : "", due,
       type: AI_TYPES.includes(t.type) ? t.type : "Reel", priority: PRIORITY[t.priority] ? t.priority : "normal",
-      brief: String(t.brief || "").trim().slice(0, 8000), notes: String(t.notes || "").trim().slice(0, 4000),
+      brief: aiStripLinks(String(t.brief || "")).slice(0, 8000), notes: String(t.notes || "").trim().slice(0, 4000),
     };
   });
   return { tasks, questions: (Array.isArray(j.questions) ? j.questions : []).map(String).filter(Boolean).slice(0, 8) };
+}
+// Links for "Footage & links": the AI's list plus any web address it left in the brief, https only, each once.
+function aiLinks(list, brief) {
+  const out = [], seen = new Set(), norm = (u) => String(u || "").trim().replace(/\/+$/, "").replace(/[?&]usp=[a-z_]+$/i, "");
+  const add = (label, url) => {
+    url = safeUrl(String(url || "").trim().replace(/[.,;:!?)\]]+$/, "")); if (!url || seen.has(norm(url))) return;
+    seen.add(norm(url)); label = String(label || "").trim().slice(0, 60);
+    out.push({ id: uid(), label: label || guessLabel(url), url });
+  };
+  (Array.isArray(list) ? list : []).forEach((l) => l && add(l.label, l.url));
+  linksFromText(brief).forEach((l) => add(l.label, l.url));
+  return out.slice(0, 40);
+}
+// The brief without web addresses (they live in Footage & links): empty bullets and lone "Label:" lines go too.
+function aiStripLinks(text) {
+  const lines = String(text || "").split(/\r?\n/).map((l) => l.replace(/https?:\/\/[^\s<>"')\]]+/g, "").replace(/\s+$/, ""));
+  const kept = lines.filter((l) => !/^\s*(?:[-*•]|\d+[.)])?\s*[:\-–—|,;.]*\s*$/.test(l) || !l.trim());
+  const labelOnly = (l) => /^\s*(?:[-*•]\s*)?[^:：]{1,40}[:：]\s*$/.test(l);
+  const out = kept.filter((l, i) => {
+    if (!labelOnly(l)) return true;
+    const next = kept.slice(i + 1).find((x) => x.trim());
+    return !!next && !labelOnly(next) && /^\s*(?:[-*•]|\d+[.)])\s+/.test(next);      // keep a heading only if bullets follow it
+  });
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 // Plain brief text → the rich editor's HTML: paragraphs, bullet lists, links (https only), everything escaped.
 function aiBriefHtml(text) {
@@ -2311,11 +2343,12 @@ async function aiRead() {
 function aiDrawCards() {
   const cl = clients(), tm = team();
   const sel = (list, v, none) => `<option value="">${none}</option>` + list.map((p) => `<option value="${esc(p.id)}" ${p.id === v ? "selected" : ""}>${esc(p.name)}</option>`).join("");
-  $("#aiCards").innerHTML = aiDrafts.map((d, i) => `<div class="ai-card" data-aid="${d.id}">
+  $("#aiCards").innerHTML = `<datalist id="aiPresets">${FILE_PRESETS.map((x) => `<option value="${esc(x)}">`).join("")}</datalist>` + aiDrafts.map((d, i) => `<div class="ai-card" data-aid="${d.id}">
     <div class="ai-card-h"><b>Task ${i + 1} of ${aiDrafts.length}</b><button class="btn sm ghost" type="button" data-airm="${d.id}">Remove</button></div>
     <div class="f"><label>Title</label><input data-k="title" value="${esc(d.title)}" maxlength="140"></div>
     <div class="ai-grid">
-      <div class="f"><label>Client</label><select data-k="client">${sel(cl, d.client, d.newClient ? "New: " + esc(d.newClient) : "No client")}</select></div>
+      <div class="f"><label>Client</label><select data-k="client"><option value="">No client</option><option value="__new" ${!d.client && (d.newClient || d.typingClient) ? "selected" : ""}>${d.newClient ? "New: " + esc(d.newClient) : "+ New client…"}</option>${cl.map((p) => `<option value="${esc(p.id)}" ${p.id === d.client ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
+        ${!d.client && (d.newClient || d.typingClient) ? `<input data-k="newClient" value="${esc(d.newClient)}" maxlength="60" placeholder="New client's name" class="ai-newcl">` : ""}</div>
       <div class="f"><label>Sub-client</label><input data-k="subClient" value="${esc(d.subClient)}" maxlength="60" placeholder="optional"></div>
       <div class="f"><label>Editor</label><select data-k="assignee">${sel(tm, d.assignee, "Unassigned")}</select></div>
       <div class="f"><label>Due date</label><input type="date" data-k="due" value="${esc(d.due)}"></div>
@@ -2323,15 +2356,25 @@ function aiDrawCards() {
       <div class="f"><label>Priority</label><select data-k="priority">${Object.entries(PRIORITY).map(([k, l]) => `<option value="${k}" ${k === d.priority ? "selected" : ""}>${l}</option>`).join("")}</select></div>
     </div>
     <div class="f"><label>Brief</label><textarea data-k="brief" rows="6">${esc(d.brief)}</textarea></div>
+    <div class="f"><label>Footage &amp; links <span class="muted" style="text-transform:none;letter-spacing:0">· team only</span></label>
+      <div class="ai-links">${(d.links || []).map((l) => `<div class="ai-link" data-lid="${l.id}"><input data-lk="label" list="aiPresets" value="${esc(l.label)}" maxlength="60" placeholder="What is this?"><input data-lk="url" value="${esc(l.url)}" placeholder="https://…" inputmode="url"><button class="btn sm ghost" type="button" data-airmlink="${l.id}" aria-label="Remove link">✕</button></div>`).join("")}</div>
+      <button class="btn sm" type="button" data-aiaddlink="${d.id}">+ Add link</button></div>
     <div class="f"><label>Notes for the team</label><textarea data-k="notes" rows="2">${esc(d.notes)}</textarea></div>
   </div>`).join("");
   const n = aiDrafts.length; $("#aiCreate").textContent = n === 1 ? "Create task" : `Create ${n} tasks`; $("#aiCreate").disabled = !n;
 }
 function aiChange(e) {
-  const card = e.target.closest("[data-aid]"), k = e.target.dataset && e.target.dataset.k; if (!card || !k) return;
+  const card = e.target.closest("[data-aid]"); if (!card) return;
   const d = aiDrafts.find((x) => x.id === card.dataset.aid); if (!d) return;
+  const lk = e.target.dataset && e.target.dataset.lk;
+  if (lk) { const row = e.target.closest("[data-lid]"), l = (d.links || []).find((x) => x.id === row.dataset.lid); if (l) l[lk] = e.target.value; return; }
+  const k = e.target.dataset && e.target.dataset.k; if (!k) return;
+  if (k === "client") {
+    if (e.type !== "change") return;
+    if (e.target.value === "__new") { d.client = ""; d.typingClient = true; aiDrawCards(); const inp = $(`[data-aid="${d.id}"] .ai-newcl`); if (inp) inp.focus(); return; }
+    d.client = e.target.value; d.newClient = ""; d.typingClient = false; aiDrawCards(); return;
+  }
   d[k] = e.target.value;
-  if (k === "client" && e.target.value) d.newClient = "";
 }
 function aiClick(e) {
   if (e.target === e.currentTarget && !aiBusy) return aiClose();
@@ -2342,6 +2385,10 @@ function aiClick(e) {
   if (e.target.closest("#aiCreate")) { aiCreate(); return; }
   const fr = e.target.closest("[data-aifrm]");
   if (fr) { const x = aiFiles.find((y) => y.id === fr.dataset.aifrm); if (x && x.url) URL.revokeObjectURL(x.url); aiFiles = aiFiles.filter((y) => y.id !== fr.dataset.aifrm); aiDrawFiles(); return; }
+  const al = e.target.closest("[data-aiaddlink]");
+  if (al) { const d = aiDrafts.find((x) => x.id === al.dataset.aiaddlink); if (d) { (d.links ||= []).push({ id: uid(), label: "", url: "" }); aiDrawCards(); const rows = $$(`[data-aid="${d.id}"] .ai-link input[data-lk="url"]`); rows.length && rows[rows.length - 1].focus(); } return; }
+  const rl = e.target.closest("[data-airmlink]");
+  if (rl) { const card = rl.closest("[data-aid]"), d = aiDrafts.find((x) => x.id === card.dataset.aid); if (d) { d.links = (d.links || []).filter((x) => x.id !== rl.dataset.airmlink); aiDrawCards(); } return; }
   const rm = e.target.closest("[data-airm]");
   if (rm) { aiDrafts = aiDrafts.filter((x) => x.id !== rm.dataset.airm); aiDrawCards(); if (!aiDrafts.length) { $("#aiStep2").hidden = true; $("#aiStep1").hidden = false; } }
 }
@@ -2351,6 +2398,7 @@ function aiCreate() {
   let n = 0, firstId = "";
   for (const d of aiDrafts) {
     let client = d.client;
+    d.newClient = String(d.newClient || "").trim();
     if (!client && d.newClient) {
       const key = d.newClient.toLowerCase(), existing = clients().find((c) => c.name.toLowerCase() === key);
       client = existing ? existing.id : made.get(key);
@@ -2360,6 +2408,7 @@ function aiCreate() {
     const task = { title: String(d.title || "").trim() || "Untitled", assignee: d.assignee || "", client: client || "", subClient: client ? String(d.subClient || "").trim().slice(0, 60) : "",
       due: d.due || "", type: AI_TYPES.includes(d.type) ? d.type : "Reel", priority: PRIORITY[d.priority] ? d.priority : "normal",
       brief: html ? clipText(html) : "", briefHtml: html, notes: String(d.notes || "").trim(), sheet: { cells: {}, rows: 12, cols: 6 },
+      files: (d.links || []).map((l) => ({ id: l.id || uid(), label: String(l.label || "").trim().slice(0, 60) || guessLabel(safeUrl(l.url)), url: safeUrl(l.url) })).filter((l) => l.url),
       assignedAt: d.assignee ? now() : "", videoUrl: "", rawUrl: "", docUrl: "", sheetUrl: "", clientNote: "", order: Date.now() + n, createdAt: now(), updatedAt: now() };
     const r = { ...pick(task, MIRROR_FIELDS), status: "todo", history: [], updatedAt: now() };
     S.tasks.set(id, task); S.reviews.set(id, r); S.dl.set(id, {});
