@@ -307,6 +307,7 @@ table.list tr:last-child td { border-bottom: 0; }
 .ai-chip button { border: 0; background: none; color: var(--muted); font-size: 16px; cursor: pointer; padding: 0 2px; }
 .ai-act { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .ai-act .muted { font-size: 13px; }
+.ai-act .muted.ai-err { color: #f85149; flex: 1 1 100%; order: -1; user-select: text; }
 .ai-q { padding: 10px 12px; border-radius: 10px; font-size: 13px; background: rgb(227 160 8 / .12); border: 1px solid rgb(227 160 8 / .35); }
 .ai-q ul { margin: 6px 0 0; padding-left: 18px; }
 .ai-q[hidden] { display: none; }
@@ -2126,10 +2127,13 @@ async function aiAsk(parts, onTry) {
     }
   }
   const m = String((last && last.message) || last || "");
-  if (/api-not-enabled|firebasevertexai|firebaseml|AI Logic|PERMISSION_DENIED|403/i.test(m))
+  // Only call it "not switched on" when Google says exactly that (every AI request's address contains "firebasevertexai").
+  if (/api-not-enabled|SERVICE_DISABLED|has not been used in project|is disabled|API_DISABLED/i.test(m))
     throw new Error("The AI isn't switched on for this workspace yet. In the Firebase console for fwstudioworkspace, open AI Logic → Get started → Gemini Developer API.");
-  if (/429|RESOURCE_EXHAUSTED|quota/i.test(m)) throw new Error("The free AI limit is used up for now. Try again in a few minutes.");
-  throw new Error("The AI couldn't read that right now (" + m.slice(0, 140) + "). Try again.");
+  if (/\b429\b|RESOURCE_EXHAUSTED|quota/i.test(m)) throw new Error("The free AI limit is used up for now. Try again in a few minutes.");
+  // Otherwise show Google's own words (without the long request address) so the cause can be fixed.
+  const why = m.replace(/https?:\/\/\S+/g, "").replace(/\s+/g, " ").trim();
+  throw new Error("The AI couldn't read that: " + (why.slice(0, 220) || "no reason given") + "");
 }
 
 // Word (.docx) → plain text, in the browser: a .docx is a zip; read word/document.xml out of it.
@@ -2283,7 +2287,7 @@ async function aiRead() {
   const text = $("#aiText").value.trim();
   if (!text && !aiFiles.length) { toast("Paste the brief or add a file first."); $("#aiText").focus(); return; }
   aiBusy = true; const btn = $("#aiRead"), st = $("#aiStatus");
-  btn.disabled = true; btn.textContent = "Reading…"; st.textContent = "Reading the brief…";
+  btn.disabled = true; btn.textContent = "Reading…"; st.textContent = "Reading the brief…"; st.classList.remove("ai-err");
   try {
     const parts = [{ text: aiPrompt(text) }];
     for (const x of aiFiles) {
@@ -2299,7 +2303,7 @@ async function aiRead() {
     q.innerHTML = res.questions.length ? `<b>Check these:</b><ul>${res.questions.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "";
     aiDrawCards(); $("#aiStep1").hidden = true; $("#aiStep2").hidden = false; st.textContent = "";
   } catch (e) {
-    st.textContent = ""; toast((e && e.message) || "The AI couldn't read that.");
+    const msg = (e && e.message) || "The AI couldn't read that."; st.textContent = msg; st.classList.add("ai-err"); toast(msg);
   } finally { aiBusy = false; btn.disabled = false; btn.textContent = "✨ Read brief"; }
 }
 function aiDrawCards() {
