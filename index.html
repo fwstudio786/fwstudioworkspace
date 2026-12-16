@@ -288,6 +288,35 @@ table.list tr:last-child td { border-bottom: 0; }
 .modal.on { display: grid; }
 .modal-box { width: min(560px, 100%); max-height: 86vh; overflow: auto; background: var(--panel); border: 1px solid var(--line-2); border-radius: 12px; padding: 18px; display: grid; gap: 14px; }
 .modal-box h2 { margin: 0; font: 700 18px/1.2 var(--display); }
+/* ---- ✨ AI task ---- */
+.ai-btn { background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 22%, var(--panel-2)), var(--panel-2)); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.ai-box { width: min(760px, 100%); max-height: 90vh; }
+.ai-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.ai-step { display: grid; gap: 12px; }
+.ai-step[hidden] { display: none; }
+.ai-tip { margin: 0; font-size: 13px; line-height: 1.5; }
+#aiText { width: 100%; min-height: 160px; resize: vertical; font: inherit; }
+.ai-drop { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; padding: 14px; border: 1.5px dashed var(--line-2); border-radius: 10px; color: var(--muted); font-size: 13px; text-align: center; }
+.ai-drop.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); color: var(--fg); }
+.ai-files { display: flex; flex-wrap: wrap; gap: 8px; }
+.ai-files:empty { display: none; }
+.ai-chip { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; padding: 4px 6px 4px 4px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--panel-2); font-size: 12px; }
+.ai-chip img { width: 34px; height: 34px; object-fit: cover; border-radius: 5px; }
+.ai-chip b { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 5px; background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); font-size: 10px; }
+.ai-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px; }
+.ai-chip button { border: 0; background: none; color: var(--muted); font-size: 16px; cursor: pointer; padding: 0 2px; }
+.ai-act { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.ai-act .muted { font-size: 13px; }
+.ai-q { padding: 10px 12px; border-radius: 10px; font-size: 13px; background: rgb(227 160 8 / .12); border: 1px solid rgb(227 160 8 / .35); }
+.ai-q ul { margin: 6px 0 0; padding-left: 18px; }
+.ai-q[hidden] { display: none; }
+.ai-cards { display: grid; gap: 12px; }
+.ai-card { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--panel-2); animation: uplIn .3s ease both; }
+.ai-card-h { display: flex; align-items: center; justify-content: space-between; }
+.ai-card input, .ai-card select, .ai-card textarea { width: 100%; font: inherit; }
+.ai-card textarea { resize: vertical; }
+.ai-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 640px) { .ai-grid { grid-template-columns: 1fr 1fr; } }
 .plist { display: grid; gap: 6px; }
 .prow { display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: var(--panel-2); border-radius: 8px; }
 .prow span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -722,6 +751,7 @@ button.tc:hover { background: var(--accent); color: var(--accent-ink); }
     </nav>
     <div class="spacer"></div>
     <button class="btn ghost" id="peopleBtn" hidden>People</button>
+    <button class="btn ai-btn" id="aiTaskBtn" type="button" hidden>✨ AI task</button>
     <button class="btn primary" id="newBtn" hidden>+ New task</button>
     <div class="bellwrap"><button class="btn ghost bell" id="bellBtn" type="button" aria-label="Notifications" aria-haspopup="true" aria-expanded="false" hidden><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span class="bell-n" id="bellN" hidden>0</span></button>
       <div class="bell-panel" id="bellPanel" role="dialog" aria-label="Notifications" hidden><div class="bell-h"><b>Notifications</b><button class="btn sm ghost" id="bellAll" type="button">Mark all read</button><button class="btn sm ghost" id="bellClear" type="button">Clear read</button></div><div class="bell-push" id="bellPush" hidden><span>🔔 Alerts are off on this device.</span><button class="btn sm primary" id="bellPushOn" type="button">Turn on</button></div><div class="bell-list" id="bellList"></div></div></div>
@@ -2071,11 +2101,277 @@ $("#addClient").addEventListener("submit", (e) => {
 /* ---------------- top-level render ---------------- */
 $("#tabs").addEventListener("click", (e) => { const b = e.target.closest("[data-v]"); if (!b) return; view = b.dataset.v; ui.sheetsTab = null; try { localStorage.setItem("fw-ws-view", view); } catch (er) {} render(); });
 $("#newBtn").addEventListener("click", newTask);
+/* ---------- ✨ AI task: paste a brief (text, screenshots, PDF, Word) and the AI drafts the task(s) ---------- */
+// Uses the workspace's existing Gemini connection (aiModel above, Firebase AI Logic). Admins only.
+// Nothing is saved until the admin reviews the drafts and clicks Create.
+const AI_TYPES = ["Reel", "Short", "YouTube video", "Podcast", "Ad", "Thumbnail", "Other"];
+const AI_MAX_FILE = 15 * 1024 * 1024;
+let aiFiles = [], aiDrafts = [], aiBusy = false;
+
+async function aiAsk(parts, onTry) {
+  let last; const plan = [AI_MODELS[0], AI_MODELS[0], AI_MODELS[1], AI_MODELS[2]];
+  for (let i = 0; i < plan.length; i++) {
+    try {
+      if (i && onTry) onTry(i);
+      const m = await aiModel(plan[i]);
+      const r = await aiTimeout(m.generateContent(parts), 90000, "The AI");
+      return r.response.text();
+    } catch (e) {
+      last = e; const msg = String((e && e.message) || e);
+      console.warn("[fw] AI task: " + plan[i] + " failed", e);
+      if (!_aiNoThink && /thinking/i.test(msg)) { _aiNoThink = true; i--; continue; }
+      if (/\b(500|503|504|429)\b|overloaded|high demand|UNAVAILABLE|RESOURCE_EXHAUSTED|timed? ?out|took too long|aborted/i.test(msg)) { await new Promise((ok) => setTimeout(ok, i ? 1500 : 3000)); continue; }
+      if (/\b404\b|NOT_FOUND|not found|not supported/i.test(msg)) continue;
+      break;
+    }
+  }
+  const m = String((last && last.message) || last || "");
+  if (/api-not-enabled|firebasevertexai|firebaseml|AI Logic|PERMISSION_DENIED|403/i.test(m))
+    throw new Error("The AI isn't switched on for this workspace yet. In the Firebase console for fwstudioworkspace, open AI Logic → Get started → Gemini Developer API.");
+  if (/429|RESOURCE_EXHAUSTED|quota/i.test(m)) throw new Error("The free AI limit is used up for now. Try again in a few minutes.");
+  throw new Error("The AI couldn't read that right now (" + m.slice(0, 140) + "). Try again.");
+}
+
+// Word (.docx) → plain text, in the browser: a .docx is a zip; read word/document.xml out of it.
+async function docxText(file) {
+  const buf = new Uint8Array(await file.arrayBuffer()), dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  let e = buf.length - 22; while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error(file.name + " isn't a Word (.docx) file.");
+  const count = dv.getUint16(e + 10, true); let p = dv.getUint32(e + 16, true);
+  for (let i = 0; i < count; i++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) break;
+    const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true), nlen = dv.getUint16(p + 28, true), xlen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
+    const name = new TextDecoder().decode(buf.subarray(p + 46, p + 46 + nlen));
+    if (name === "word/document.xml") {
+      const start = off + 30 + dv.getUint16(off + 26, true) + dv.getUint16(off + 28, true), data = buf.subarray(start, start + csize);
+      const xml = method === 0 ? new TextDecoder().decode(data) : await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text();
+      return xml.replace(/<w:tab\/>/g, "\t").replace(/<w:br[^>]*\/>/g, "\n").replace(/<\/w:p>/g, "\n").replace(/<[^>]+>/g, "")
+        .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&").replace(/\n{3,}/g, "\n\n").trim();
+    }
+    p += 46 + nlen + xlen + clen;
+  }
+  throw new Error("Couldn't find the text in " + file.name + ".");
+}
+function aiFilePart(f) {
+  return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res({ inlineData: { mimeType: f.type || "application/octet-stream", data: String(r.result).split(",")[1] } }); r.onerror = () => rej(new Error("Couldn't read " + f.name)); r.readAsDataURL(f); });
+}
+function aiKind(f) {
+  const n = (f.name || "").toLowerCase();
+  if (/^image\//.test(f.type)) return "image";
+  if (f.type === "application/pdf" || n.endsWith(".pdf")) return "pdf";
+  if (n.endsWith(".docx")) return "docx";
+  if (/^text\//.test(f.type) || n.endsWith(".txt") || n.endsWith(".md")) return "text";
+  return "";
+}
+function aiAddFiles(list) {
+  for (const f of list) {
+    const k = aiKind(f);
+    if (!k) { toast(f.name + ": use screenshots, PDF, Word (.docx) or text files. Save old .doc files as PDF first."); continue; }
+    if (f.size > AI_MAX_FILE) { toast(f.name + " is too big for the AI (15 MB max)."); continue; }
+    aiFiles.push({ id: uid(), f, k, url: k === "image" ? URL.createObjectURL(f) : "" });
+  }
+  aiDrawFiles();
+}
+function aiDrawFiles() {
+  const el = $("#aiFiles"); if (!el) return;
+  el.innerHTML = aiFiles.map((x) => `<span class="ai-chip" data-aifile="${x.id}">${x.url ? `<img src="${x.url}" alt="">` : `<b>${x.k === "pdf" ? "PDF" : x.k === "docx" ? "DOC" : "TXT"}</b>`}<span>${esc(x.f.name)}</span><button type="button" data-aifrm="${x.id}" aria-label="Remove ${esc(x.f.name)}">×</button></span>`).join("");
+}
+
+const aiNorm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9؀-ۿ]+/g, " ").trim();
+function aiMatch(list, name) {
+  const n = aiNorm(name); if (!n) return null;
+  return list.find((p) => aiNorm(p.name) === n) || list.find((p) => aiNorm(p.name).split(" ")[0] === n.split(" ")[0] && n.split(" ")[0].length > 2)
+    || list.find((p) => aiNorm(p.name).includes(n) || n.includes(aiNorm(p.name))) || null;
+}
+function aiPrompt(text) {
+  const d = new Date(), pad = (x) => String(x).padStart(2, "0");
+  const today = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} (${d.toLocaleDateString("en-US", { weekday: "long" })})`;
+  const subs = clients().map((c) => { const s = subClientsOf(c.id); return s.length ? `${c.name} (sub-clients: ${s.join(", ")})` : c.name; });
+  return `You turn a video-editing client's brief into tasks for FW Studio's team board. Today is ${today}.
+Team members who can be assigned (use these exact names): ${team().map((p) => p.name).join(", ") || "none"}.
+Existing clients (use these exact names when they match): ${subs.join("; ") || "none"}.
+Task types: ${AI_TYPES.join(", ")}. Priorities: high, normal, low.
+
+Read EVERYTHING the admin pasted below and any attached screenshots, PDFs or documents. The admin may also have typed instructions like "client X, sub-client Y, give to Z, due Friday, 5 reels": those instructions win over the brief.
+Rules:
+- One task per separate video when the brief clearly asks for several (e.g. "5 reels" → 5 tasks titled "<topic> – Reel 1/5" … unless told to make one task). Otherwise one task.
+- client: an existing client's exact name if it matches, else the new client's name as written, else "".
+- subClient: the brand, person or end-customer the client wants the video for, if mentioned; reuse an existing sub-client name when it matches; else "".
+- assignee: a team member's exact name only if the admin said who does it; else "".
+- due: YYYY-MM-DD, worked out from today (e.g. "Friday" = the coming Friday). "" if no date is given. Never invent one.
+- type: one of the task types. priority: "high" only if urgent/rush/ASAP is said, "low" if said, else "normal".
+- title: short and specific, e.g. "Hair clinic before/after – Reel 2/5".
+- brief: everything the editor needs, in plain text with "- " bullets: style, length, aspect ratio, hook, captions, music, references, footage links, do's and don'ts. Keep every link and specific detail exactly. Don't invent anything.
+- notes: anything else useful for the team (deadline context, client mood, budget), or "".
+- questions: short list of things that are unclear or missing (e.g. no deadline given), or [].
+Reply with JSON only: {"tasks":[{"title":"","client":"","subClient":"","assignee":"","due":"","type":"","priority":"","brief":"","notes":""}],"questions":[]}
+
+What the admin pasted:
+"""
+${text || "(nothing typed: read the attachments)"}
+"""`;
+}
+function aiParse(raw) {
+  let s = String(raw || "").trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "");
+  const a = s.indexOf("{"), b = s.lastIndexOf("}"); if (a >= 0 && b > a) s = s.slice(a, b + 1);
+  const j = JSON.parse(s);
+  const tasks = (Array.isArray(j.tasks) ? j.tasks : []).slice(0, 30).map((t) => {
+    const cl = aiMatch(clients(), t.client), ed = aiMatch(team(), t.assignee);
+    const due = /^\d{4}-\d{2}-\d{2}$/.test(String(t.due || "")) ? t.due : "";
+    return {
+      id: uid(), title: String(t.title || "").trim().slice(0, 140),
+      client: cl ? cl.id : "", newClient: cl ? "" : String(t.client || "").trim().slice(0, 60),
+      subClient: String(t.subClient || "").trim().slice(0, 60), assignee: ed ? ed.id : "", due,
+      type: AI_TYPES.includes(t.type) ? t.type : "Reel", priority: PRIORITY[t.priority] ? t.priority : "normal",
+      brief: String(t.brief || "").trim().slice(0, 8000), notes: String(t.notes || "").trim().slice(0, 4000),
+    };
+  });
+  return { tasks, questions: (Array.isArray(j.questions) ? j.questions : []).map(String).filter(Boolean).slice(0, 8) };
+}
+// Plain brief text → the rich editor's HTML: paragraphs, bullet lists, links (https only), everything escaped.
+function aiBriefHtml(text) {
+  const link = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => { const clean = u.replace(/&amp;/g, "&"); return /^https?:\/\//.test(clean) ? `<a href="${esc(clean)}" target="_blank" rel="noopener">${u}</a>` : u; });
+  const out = []; let list = [];
+  const flush = () => { if (list.length) { out.push("<ul>" + list.map((x) => `<li>${link(x)}</li>`).join("") + "</ul>"); list = []; } };
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const m = /^\s*(?:[-*•]|\d+[.)])\s+(.*)$/.exec(line);
+    if (m) list.push(m[1]); else { flush(); if (line.trim()) out.push(`<p>${link(line.trim())}</p>`); }
+  }
+  flush(); return out.join("");
+}
+
+function aiOpen() {
+  if (!isAdmin()) return;
+  let m = $("#aiModal");
+  if (!m) {
+    m = document.createElement("div"); m.className = "modal"; m.id = "aiModal"; m.setAttribute("role", "dialog"); m.setAttribute("aria-modal", "true"); m.setAttribute("aria-labelledby", "aiTitle");
+    m.innerHTML = `<div class="modal-box ai-box">
+      <div class="ai-head"><h2 id="aiTitle">✨ Create tasks from a brief</h2><button class="btn sm ghost" type="button" data-aiclose aria-label="Close">✕</button></div>
+      <div id="aiStep1" class="ai-step">
+        <p class="muted ai-tip">Paste the client's messages, email or brief, and add screenshots, PDFs or Word files. Type any instructions in plain words, e.g. <i>"Ramzan Agency, sub-client Zara, 5 reels, give to Furqan, due Friday, urgent"</i>. Nothing is saved until you check the drafts.</p>
+        <textarea id="aiText" rows="8" placeholder="Paste the brief here… (you can also paste screenshots with Ctrl+V)"></textarea>
+        <div class="ai-drop" id="aiDrop"><span>Drop screenshots, PDF or Word files here, or</span> <button class="btn sm" type="button" id="aiPick">Choose files</button><input type="file" id="aiFileIn" multiple accept="image/*,.pdf,.docx,.txt,.md" hidden></div>
+        <div class="ai-files" id="aiFiles"></div>
+        <div class="ai-act"><span class="muted" id="aiStatus" role="status"></span><button class="btn primary" type="button" id="aiRead">✨ Read brief</button></div>
+      </div>
+      <div id="aiStep2" class="ai-step" hidden>
+        <div class="ai-q" id="aiQ" hidden></div>
+        <div id="aiCards" class="ai-cards"></div>
+        <div class="ai-act"><button class="btn ghost" type="button" id="aiBack">← Back to brief</button><button class="btn primary" type="button" id="aiCreate">Create tasks</button></div>
+      </div></div>`;
+    document.body.appendChild(m);
+    m.addEventListener("click", aiClick);
+    m.addEventListener("change", aiChange);
+    m.addEventListener("input", aiChange);
+    $("#aiFileIn").addEventListener("change", (e) => { aiAddFiles([...e.target.files]); e.target.value = ""; });
+    $("#aiText").addEventListener("paste", (e) => { const fs = [...(e.clipboardData?.files || [])]; if (fs.length) { e.preventDefault(); aiAddFiles(fs); } });
+    const drop = $("#aiDrop");
+    ["dragenter", "dragover"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("on"); }));
+    ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("on"); }));
+    drop.addEventListener("drop", (e) => aiAddFiles([...(e.dataTransfer?.files || [])]));
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("#aiModal")?.classList.contains("on") && !aiBusy) aiClose(); });
+  }
+  $("#aiStep1").hidden = false; $("#aiStep2").hidden = true; $("#aiStatus").textContent = "";
+  m.classList.add("on"); setTimeout(() => $("#aiText").focus(), 30);
+}
+function aiClose(reset) {
+  const m = $("#aiModal"); if (!m) return; m.classList.remove("on");
+  if (reset) { aiFiles.forEach((x) => x.url && URL.revokeObjectURL(x.url)); aiFiles = []; aiDrafts = []; $("#aiText").value = ""; aiDrawFiles(); }
+}
+async function aiRead() {
+  if (aiBusy) return;
+  const text = $("#aiText").value.trim();
+  if (!text && !aiFiles.length) { toast("Paste the brief or add a file first."); $("#aiText").focus(); return; }
+  aiBusy = true; const btn = $("#aiRead"), st = $("#aiStatus");
+  btn.disabled = true; btn.textContent = "Reading…"; st.textContent = "Reading the brief…";
+  try {
+    const parts = [{ text: aiPrompt(text) }];
+    for (const x of aiFiles) {
+      if (x.k === "docx") parts.push({ text: `\nText of the attached Word file "${x.f.name}":\n"""\n${(await docxText(x.f)).slice(0, 60000)}\n"""` });
+      else if (x.k === "text") parts.push({ text: `\nAttached file "${x.f.name}":\n"""\n${(await x.f.text()).slice(0, 60000)}\n"""` });
+      else parts.push(await aiFilePart(x.f));
+    }
+    const raw = await aiAsk(parts, () => { st.textContent = "Google's AI is busy, trying again…"; });
+    const res = aiParse(raw);
+    if (!res.tasks.length) throw new Error("The AI didn't find a task in that. Add a bit more detail and try again.");
+    aiDrafts = res.tasks;
+    const q = $("#aiQ"); q.hidden = !res.questions.length;
+    q.innerHTML = res.questions.length ? `<b>Check these:</b><ul>${res.questions.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "";
+    aiDrawCards(); $("#aiStep1").hidden = true; $("#aiStep2").hidden = false; st.textContent = "";
+  } catch (e) {
+    st.textContent = ""; toast((e && e.message) || "The AI couldn't read that.");
+  } finally { aiBusy = false; btn.disabled = false; btn.textContent = "✨ Read brief"; }
+}
+function aiDrawCards() {
+  const cl = clients(), tm = team();
+  const sel = (list, v, none) => `<option value="">${none}</option>` + list.map((p) => `<option value="${esc(p.id)}" ${p.id === v ? "selected" : ""}>${esc(p.name)}</option>`).join("");
+  $("#aiCards").innerHTML = aiDrafts.map((d, i) => `<div class="ai-card" data-aid="${d.id}">
+    <div class="ai-card-h"><b>Task ${i + 1} of ${aiDrafts.length}</b><button class="btn sm ghost" type="button" data-airm="${d.id}">Remove</button></div>
+    <div class="f"><label>Title</label><input data-k="title" value="${esc(d.title)}" maxlength="140"></div>
+    <div class="ai-grid">
+      <div class="f"><label>Client</label><select data-k="client">${sel(cl, d.client, d.newClient ? "New: " + esc(d.newClient) : "No client")}</select></div>
+      <div class="f"><label>Sub-client</label><input data-k="subClient" value="${esc(d.subClient)}" maxlength="60" placeholder="optional"></div>
+      <div class="f"><label>Editor</label><select data-k="assignee">${sel(tm, d.assignee, "Unassigned")}</select></div>
+      <div class="f"><label>Due date</label><input type="date" data-k="due" value="${esc(d.due)}"></div>
+      <div class="f"><label>Type</label><select data-k="type">${AI_TYPES.map((x) => `<option ${x === d.type ? "selected" : ""}>${x}</option>`).join("")}</select></div>
+      <div class="f"><label>Priority</label><select data-k="priority">${Object.entries(PRIORITY).map(([k, l]) => `<option value="${k}" ${k === d.priority ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+    </div>
+    <div class="f"><label>Brief</label><textarea data-k="brief" rows="6">${esc(d.brief)}</textarea></div>
+    <div class="f"><label>Notes for the team</label><textarea data-k="notes" rows="2">${esc(d.notes)}</textarea></div>
+  </div>`).join("");
+  const n = aiDrafts.length; $("#aiCreate").textContent = n === 1 ? "Create task" : `Create ${n} tasks`; $("#aiCreate").disabled = !n;
+}
+function aiChange(e) {
+  const card = e.target.closest("[data-aid]"), k = e.target.dataset && e.target.dataset.k; if (!card || !k) return;
+  const d = aiDrafts.find((x) => x.id === card.dataset.aid); if (!d) return;
+  d[k] = e.target.value;
+  if (k === "client" && e.target.value) d.newClient = "";
+}
+function aiClick(e) {
+  if (e.target === e.currentTarget && !aiBusy) return aiClose();
+  if (e.target.closest("[data-aiclose]")) { if (!aiBusy) aiClose(); return; }
+  if (e.target.closest("#aiPick")) { $("#aiFileIn").click(); return; }
+  if (e.target.closest("#aiRead")) { aiRead(); return; }
+  if (e.target.closest("#aiBack")) { $("#aiStep2").hidden = true; $("#aiStep1").hidden = false; return; }
+  if (e.target.closest("#aiCreate")) { aiCreate(); return; }
+  const fr = e.target.closest("[data-aifrm]");
+  if (fr) { const x = aiFiles.find((y) => y.id === fr.dataset.aifrm); if (x && x.url) URL.revokeObjectURL(x.url); aiFiles = aiFiles.filter((y) => y.id !== fr.dataset.aifrm); aiDrawFiles(); return; }
+  const rm = e.target.closest("[data-airm]");
+  if (rm) { aiDrafts = aiDrafts.filter((x) => x.id !== rm.dataset.airm); aiDrawCards(); if (!aiDrafts.length) { $("#aiStep2").hidden = true; $("#aiStep1").hidden = false; } }
+}
+function aiCreate() {
+  if (!isAdmin() || !aiDrafts.length) return;
+  const made = new Map();                       // new client name → id, so several drafts share one new client
+  let n = 0, firstId = "";
+  for (const d of aiDrafts) {
+    let client = d.client;
+    if (!client && d.newClient) {
+      const key = d.newClient.toLowerCase(), existing = clients().find((c) => c.name.toLowerCase() === key);
+      client = existing ? existing.id : made.get(key);
+      if (!client) { client = uid(); const c = { name: d.newClient.slice(0, 60), createdAt: now() }; S.clients.set(client, c); Store.set("clients", client, c); made.set(key, client); }
+    }
+    const id = uid(), briefText = String(d.brief || "").trim(), html = aiBriefHtml(briefText);
+    const task = { title: String(d.title || "").trim() || "Untitled", assignee: d.assignee || "", client: client || "", subClient: client ? String(d.subClient || "").trim().slice(0, 60) : "",
+      due: d.due || "", type: AI_TYPES.includes(d.type) ? d.type : "Reel", priority: PRIORITY[d.priority] ? d.priority : "normal",
+      brief: html ? clipText(html) : "", briefHtml: html, notes: String(d.notes || "").trim(), sheet: { cells: {}, rows: 12, cols: 6 },
+      assignedAt: d.assignee ? now() : "", videoUrl: "", rawUrl: "", docUrl: "", sheetUrl: "", clientNote: "", order: Date.now() + n, createdAt: now(), updatedAt: now() };
+    const r = { ...pick(task, MIRROR_FIELDS), status: "todo", history: [], updatedAt: now() };
+    S.tasks.set(id, task); S.reviews.set(id, r); S.dl.set(id, {});
+    Store.set("tasks", id, pick(task, TASK_FIELDS)); Store.set("reviews", id, r);
+    logAct("create", "Created the task with ✨ AI" + (task.assignee ? " and assigned it to " + (personName(task.assignee) || "an editor") : ""), { id, title: task.title }, { every: 0 });
+    if (task.assignee) notify([task.assignee], { kind: "assign", title: `New task: "${task.title}"`, body: task.due ? "Due " + fmtDate(task.due) : "", taskId: id });
+    n++; if (!firstId) firstId = id;
+  }
+  merge(); render(); aiClose(true);
+  toast(n === 1 ? "Task created" : n + " tasks created");
+}
+$("#aiTaskBtn").addEventListener("click", aiOpen);
+
 function render() {
   if (!me) return;
   if (loaded) { hideSplash(); maybeGuide(); }
   const client = isClient();
-  $("#tabs").hidden = client; $("#newBtn").hidden = !isAdmin(); $("#peopleBtn").hidden = !isAdmin();
+  $("#tabs").hidden = client; $("#newBtn").hidden = !isAdmin(); $("#aiTaskBtn").hidden = !isAdmin(); $("#peopleBtn").hidden = !isAdmin();
   $("#wlTab").hidden = !wlAccess(); $("#wlTab").textContent = wlAccess() === "count" ? "My videos" : "Work log"; if (view === "worklog" && !wlAccess()) view = "board";
   wlSchedule(); fiSchedule(); csSchedule();
   $("#rtTab").hidden = !rtAccess(); $("#rtTab").textContent = rtAccess() === "own" ? "My rating" : "Ratings";
